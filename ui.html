@@ -345,6 +345,23 @@ header {
 .add-product-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .add-product-row input { flex: 1; min-width: 120px; }
 
+/* Shelf life: a number and its unit (months / days), kept on one line */
+.shelf-input { display: flex; gap: 6px; align-items: stretch; }
+.add-product-row .shelf-input { flex: 1 1 200px; }
+.shelf-input input, .add-product-row .shelf-input input { flex: 1; min-width: 0; }
+.shelf-input .unit-select { flex: 0 0 auto; width: 112px; }
+/* A drop-down arrow, so the unit reads as something to tap. Longhands, and
+   :focus listed too: select:focus sets the background shorthand, which
+   would otherwise wipe the arrow while it is open */
+.unit-select { padding-right: 28px; }
+.unit-select, .unit-select:focus {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23555'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+.product-edit-box .shelf-input input { flex: 1; }
+.product-edit-box .unit-select { padding: 6px 28px 6px 8px; }
+
 /* Other names and allergens */
 .product-item-names { font-size: 0.72rem; color: var(--muted); margin-top: 2px; line-height: 1.35; }
 .allergen-tag {
@@ -1133,12 +1150,18 @@ kbd {
               autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" enterkeyhint="next"/>
             <input type="text" id="newWeight" placeholder="Weight (e.g. 2)" aria-label="Weight" style="max-width:110px;"
               autocorrect="off" spellcheck="false" autocomplete="off" enterkeyhint="next"/>
-            <input type="number" id="newShelf" placeholder="Shelf (mo)" aria-label="Shelf life in months (optional)"
-              min="1" max="60" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done" style="max-width:110px;"
-              onkeydown="if(event.key==='Enter'&&!event.ctrlKey&&!event.metaKey){event.preventDefault();addProductHandler();}"/>
+            <div class="shelf-input">
+              <input type="number" id="newShelf" placeholder="Shelf life" aria-label="Shelf life (optional)"
+                min="1" max="60" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done"
+                onkeydown="if(event.key==='Enter'&&!event.ctrlKey&&!event.metaKey){event.preventDefault();addProductHandler();}"/>
+              <select id="newShelfUnit" class="unit-select" aria-label="Shelf life unit" onchange="syncShelfMax('newShelf', this)">
+                <option value="months">months</option>
+                <option value="days">days</option>
+              </select>
+            </div>
             <button class="btn-small" onclick="addProductHandler()">+ Add</button>
           </div>
-          <div class="field-note" id="shelfDefaultNote">Shelf life sets Use By = Packed + that many months.</div>
+          <div class="field-note" id="shelfDefaultNote">Shelf life sets Use By = Packed + that many months or days.</div>
         </div>
       </div>
     </div>
@@ -1417,9 +1440,16 @@ kbd {
 
       <div class="card">
         <div style="font-size:0.78rem; font-weight:600; text-transform:uppercase; letter-spacing:1px; margin-bottom:10px;">Dates</div>
-        <label class="form-label" for="setDefaultShelf">Default shelf life (months)</label>
-        <input type="number" id="setDefaultShelf" min="1" max="60" step="1" inputmode="numeric" pattern="[0-9]*"/>
-        <div class="field-note">Use By = Packed Date + this many months, for every product that has no shelf life of its own. Set a product's own shelf life on the Products tab.</div>
+        <label class="form-label" for="setDefaultShelf">Default shelf life</label>
+        <div class="shelf-input">
+          <input type="number" id="setDefaultShelf" min="1" max="60" step="1" inputmode="numeric" pattern="[0-9]*"/>
+          <select id="setDefaultShelfUnit" class="unit-select" aria-label="Default shelf life unit"
+            onchange="syncShelfMax('setDefaultShelf', this)">
+            <option value="months">months</option>
+            <option value="days">days</option>
+          </select>
+        </div>
+        <div class="field-note">Use By = Packed Date + this shelf life, for every product that has none of its own. Pick days for short-life goods (e.g. 45 days). Set a product's own shelf life on the Products tab.</div>
       </div>
 
       <div class="card">
@@ -2032,7 +2062,6 @@ const GEOMETRY_FIELDS = {
   setDoubleOffX: 'double_offset_x_mm', setDoubleOffY: 'double_offset_y_mm',
   setLargeOffX: 'large_offset_x_mm', setLargeOffY: 'large_offset_y_mm',
 };
-const DATE_FIELDS = { setDefaultShelf: 'default_shelf_months' };
 // Darkness and speed: whole numbers, [name, min, max] as the server checks them
 const PRINT_FIELDS = { setDensity: 'print_density', setSpeed: 'print_speed' };
 const PRINT_LIMITS = { print_density: ['Darkness', 0, 15], print_speed: ['Speed', 2, 6] };
@@ -2059,8 +2088,16 @@ function applySettingsToForm(s) {
   updateSummary();
   Object.entries(GEOMETRY_FIELDS).forEach(([id, key]) => set(id, s[key]));
   Object.entries(PRINT_FIELDS).forEach(([id, key]) => set(id, s[key]));
-  Object.entries(DATE_FIELDS).forEach(([id, key]) => set(id, s[key]));
-  if (s.default_shelf_months) defaultShelfMonths = s.default_shelf_months;
+  defaultShelf = shelfOf(s, 'default_') || defaultShelf;
+  set('setDefaultShelf', defaultShelf.n);
+  set('setDefaultShelfUnit', defaultShelf.unit);
+  syncShelfMax('setDefaultShelf', document.getElementById('setDefaultShelfUnit'));
+  // A product being added starts in the default's unit
+  const newUnit = document.getElementById('newShelfUnit');
+  if (newUnit && !document.getElementById('newShelf')?.value) {
+    newUnit.value = defaultShelf.unit;
+    syncShelfMax('newShelf', newUnit);
+  }
   updateShelfDefaultNote();
   refreshUseBy();                                    // Use By follows the new default
   if (isTabActive('products')) renderProducts();     // so does "(default)" in the list
@@ -2083,7 +2120,7 @@ function applySettingsToForm(s) {
 
 function updateShelfDefaultNote() {
   const el = document.getElementById('shelfDefaultNote');
-  if (el) el.textContent = `Shelf life sets Use By = Packed + that many months. Leave blank to use the default of ${defaultShelfMonths} months, set in Settings.`;
+  if (el) el.textContent = `Shelf life sets Use By = Packed + that many months or days. Leave it blank to use the default of ${shelfLabel(defaultShelf)}, set in Settings.`;
 }
 
 function settingsDirty() {
@@ -2092,8 +2129,10 @@ function settingsDirty() {
     parseFloat(document.getElementById(id).value) !== parseFloat(savedSettings[key]));
   const textChanged = Object.entries({ ...LABEL_TEXT_FIELDS, ...BRAND_FIELDS }).some(([id, key]) =>
     document.getElementById(id).value.trim() !== String(savedSettings[key] ?? ''));
-  const dateChanged = Object.entries(DATE_FIELDS).some(([id, key]) =>
-    parseInt(document.getElementById(id).value, 10) !== parseInt(savedSettings[key], 10));
+  const savedShelf  = shelfOf(savedSettings, 'default_');
+  const dateChanged = !savedShelf
+    || parseInt(document.getElementById('setDefaultShelf').value, 10) !== savedShelf.n
+    || document.getElementById('setDefaultShelfUnit').value !== savedShelf.unit;
   const printChanged = Object.entries(PRINT_FIELDS).some(([id, key]) =>
     Number(document.getElementById(id).value) !== Number(savedSettings[key]));
   return geoChanged || textChanged || dateChanged || printChanged;
@@ -2140,9 +2179,11 @@ async function saveGeometry() {
   const payload = {};
   Object.entries(GEOMETRY_FIELDS).forEach(([id, key]) => { payload[key] = parseFloat(document.getElementById(id).value); });
   if (Object.values(payload).some(v => isNaN(v))) { showToast('Fill all geometry fields with numbers'); return false; }
-  const shelf = parseInt(document.getElementById('setDefaultShelf').value, 10);
-  if (!Number.isInteger(shelf) || shelf < 1 || shelf > 60) { showToast('Default shelf life must be 1–60 months'); return false; }
-  payload.default_shelf_months = shelf;
+  const shelf = readShelfInput(document.getElementById('setDefaultShelf'),
+                               document.getElementById('setDefaultShelfUnit'), 'Default shelf life');
+  if (shelf === null) return false;
+  if (shelf === '') { showToast('Enter a default shelf life'); return false; }
+  Object.assign(payload, shelfBody(shelf, 'default_'));
   for (const [id, key] of Object.entries(PRINT_FIELDS)) {
     const raw = document.getElementById(id).value.trim();
     const v = Number(raw);
@@ -2259,12 +2300,18 @@ function onRollTypeChange() {
 }
 
 // ── Dates ─────────────────────────────────────
-// Use By normally follows each product's shelf life (Packed + N months), so
-// a form holding a 3-month and a 6-month product prints each correctly. Once
-// someone picks a Use By by hand, that one date applies to every item.
-// Fallback shelf life for products that set none. Comes from Settings
-// (default_shelf_months); this value only applies until those load.
-let defaultShelfMonths = 2;
+// Use By normally follows each product's shelf life (Packed + N months or
+// N days), so a form holding a 45-day and a 6-month product prints each
+// correctly. Once someone picks a Use By by hand, that one date applies to
+// every item.
+//
+// A shelf life is {n, unit}, unit 'months' or 'days'. The server sends it
+// as shelf_months or shelf_days (default_shelf_… in settings), at most one
+// set. Mirrors shelf_life.py.
+const SHELF_LIMITS = { months: [1, 60], days: [1, 1825] };
+// Fallback shelf life for products that set none. Comes from Settings;
+// this value only applies until those load.
+let defaultShelf = { n: 2, unit: 'months' };
 let useByAuto    = true;   // false once Use By was set by hand
 let packedCustom = false;  // Packed Date picked by hand / from history, not "today"
 let datesDay     = '';     // the day (YYYY-MM-DD) the dates were last checked against
@@ -2284,6 +2331,49 @@ function addMonths(d, n) {
   const dim = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
   r.setDate(Math.min(d.getDate(), dim));
   return r;
+}
+
+// {n, unit} from an object's shelf_days / shelf_months, or null when it sets neither
+function shelfOf(o, prefix = '') {
+  for (const unit of ['days', 'months']) {
+    const n = parseInt(o?.[`${prefix}shelf_${unit}`], 10);
+    if (n > 0) return { n, unit };
+  }
+  return null;
+}
+// '45 days', '1 month', '6 months'
+const shelfLabel = s => `${s.n} ${s.n === 1 ? s.unit.slice(0, -1) : s.unit}`;
+const shelfKey   = s => `${s.n} ${s.unit}`;
+// What the server stores: { shelf_days: 45 } — or default_shelf_days with the prefix
+const shelfBody  = (s, prefix = '') => ({ [`${prefix}shelf_${s.unit}`]: s.n });
+
+function addShelf(d, s) {
+  return s.unit === 'days'
+    ? new Date(d.getFullYear(), d.getMonth(), d.getDate() + s.n)
+    : addMonths(d, s.n);
+}
+
+// Keep a shelf-life box's max in step with its unit: 60 months, 1825 days
+function syncShelfMax(inputId, unitEl) {
+  const el = document.getElementById(inputId);
+  if (el && unitEl) el.max = SHELF_LIMITS[unitEl.value]?.[1] ?? 60;
+}
+
+// A number box and its unit → {n, unit}, '' when blank, or null (and a
+// toast) when it is not a whole number in range for that unit.
+function readShelfInput(numEl, unitEl, what = 'Shelf life') {
+  const v    = (numEl?.value || '').trim();
+  const unit = unitEl?.value === 'days' ? 'days' : 'months';
+  numEl?.classList.remove('error');
+  if (!v) return '';
+  const n = Number(v);
+  const [lo, hi] = SHELF_LIMITS[unit];
+  if (!Number.isInteger(n) || n < lo || n > hi) {
+    numEl.classList.add('error');
+    showToast(`${what} must be ${lo}–${hi} ${unit}`);
+    return null;
+  }
+  return { n, unit };
 }
 
 function printedDatePair(packed, expiry) {
@@ -2364,7 +2454,7 @@ function productEntry(name, asTyped) {
   const r = resolveProduct(name);
   return r && !(asTyped && r.how === 'typo') ? r.p : undefined;
 }
-const shelfMonthsFor = (name, asTyped) => productEntry(name, asTyped)?.shelf_months || defaultShelfMonths;
+const shelfFor = (name, asTyped) => shelfOf(productEntry(name, asTyped)) || defaultShelf;
 
 const isAsTyped = id => !!document.getElementById(`astyped-${id}`)?.checked;
 
@@ -2443,7 +2533,7 @@ function setDefaultDates() {
 function refreshUseBy() {
   const packed = parseInputDate(document.getElementById('packedDate')?.value);
   const bbEl   = document.getElementById('bestBeforeDate');
-  const shelves = new Set();
+  const shelves = new Map();  // '45 days' → {n, unit}: each distinct shelf life on the form
   let anyOwnShelf = false;   // did any product bring its own shelf life?
   document.querySelectorAll('.job-card').forEach(row => {
     const id   = row.id.replace('row-','');
@@ -2453,10 +2543,10 @@ function refreshUseBy() {
     if (!name || !packed) { meta.textContent = ''; return; }
     const asTyped = isAsTyped(id);
     const entry  = productEntry(name, asTyped);
-    const shelf  = shelfMonthsFor(name, asTyped);
-    if (entry?.shelf_months) anyOwnShelf = true;
-    const expiry = useByAuto ? addMonths(packed, shelf) : parseInputDate(bbEl.value);
-    if (useByAuto) shelves.add(shelf);
+    const shelf  = shelfFor(name, asTyped);
+    if (shelfOf(entry)) anyOwnShelf = true;
+    const expiry = useByAuto ? addShelf(packed, shelf) : parseInputDate(bbEl.value);
+    if (useByAuto) shelves.set(shelfKey(shelf), shelf);
     if (!expiry) { meta.textContent = ''; return; }
     const [p, e] = printedDatePair(packed, expiry);
     const asTypedNote = asTyped
@@ -2470,14 +2560,14 @@ function refreshUseBy() {
         + ' · '
       : '';
     meta.innerHTML = escHtml(asTypedNote) + swap
-      + escHtml(`Prints: Packed ${p} · Use By ${e}` + (useByAuto ? ` (${shelf}-month shelf life)` : '')
+      + escHtml(`Prints: Packed ${p} · Use By ${e}` + (useByAuto ? ` (${shelfLabel(shelf)} shelf life)` : '')
       + (entry?.allergens?.length ? ` · Contains ${entry.allergens.join(', ')}` : ''));
   });
   if (useByAuto && packed) {
     // One shared shelf life shows as a date; mixed ones leave the box empty
     // and each item shows its own.
-    const only = shelves.size ? [...shelves][0] : defaultShelfMonths;
-    bbEl.value = shelves.size > 1 ? '' : formatDateInput(addMonths(packed, only));
+    const only = shelves.size ? [...shelves.values()][0] : defaultShelf;
+    bbEl.value = shelves.size > 1 ? '' : formatDateInput(addShelf(packed, only));
   }
   const note = document.getElementById('useByNote');
   if (!note) return;
@@ -2487,8 +2577,8 @@ function refreshUseBy() {
   } else if (shelves.size > 1) {
     note.textContent = 'Use By differs by product — each item shows its own dates.';
   } else {
-    const only = shelves.size ? [...shelves][0] : defaultShelfMonths;
-    note.textContent = `Use By = Packed + ${only} months `
+    const only = shelves.size ? [...shelves.values()][0] : defaultShelf;
+    note.textContent = `Use By = Packed + ${shelfLabel(only)} `
       + (anyOwnShelf ? '(product shelf life).' : '(default shelf life, set in Settings).');
   }
 }
@@ -2617,7 +2707,7 @@ async function confirmPrinterReady() {
 // ── Job rows ─────────────────────────────────
 let rowId = 0;
 let products = [];       // print hotel's products + inherited General ones, for the combo dropdown
-let allByHotel = {};     // { hotel: [{name, weight, shelf_months}, ...] }
+let allByHotel = {};     // { hotel: [{name, weight, shelf_months, shelf_days, ...}, ...] }
 let hotels = [];         // ['general', ...]
 let printerOnline = null; // null=unknown, true/false from checkStatus
 let comboState = {};     // { [rowId]: { items, hasNew, active, val } }
@@ -3736,7 +3826,8 @@ async function postJson(path, body) {
 let shownProducts = [];   // the list rendered on the Products tab, indexed by row
 
 function shelfText(p) {
-  return p.shelf_months ? `${p.shelf_months}-month shelf life` : `${defaultShelfMonths}-month shelf life (default)`;
+  const own = shelfOf(p);
+  return own ? `${shelfLabel(own)} shelf life` : `${shelfLabel(defaultShelf)} shelf life (default)`;
 }
 
 // The General entry a hotel's product falls back to for other names and allergens
@@ -3835,10 +3926,12 @@ function editProduct(idx) {
   if (!el || !p) return;
   const twin = generalTwin(getSelectedProductsHotel(), p);
   const fromGeneral = list => list?.length ? `From General: ${list.join(', ')}` : '';
+  const own  = shelfOf(p);
+  const unit = (own || defaultShelf).unit;
   el.className = 'product-edit-box';
   el.innerHTML = `
     <div class="product-edit-line product-edit-heads" aria-hidden="true">
-      <span style="flex:2;">Name</span><span style="flex:1; max-width:70px;">Weight</span><span style="flex:1; max-width:62px;">Shelf (mo)</span>
+      <span style="flex:2;">Name</span><span style="flex:1; max-width:70px;">Weight</span>
     </div>
     <div class="product-edit-line">
       <input type="text" id="pedit-name-${idx}" value="${escHtml(p.name)}" aria-label="Product name" style="text-transform:uppercase; flex:2;"
@@ -3846,9 +3939,17 @@ function editProduct(idx) {
         onkeydown="onProductEditKey(event, ${idx})"/>
       <input type="text" id="pedit-wt-${idx}" value="${escHtml(weightForForm(p.weight))}" aria-label="Weight" style="max-width:70px;"
         autocorrect="off" spellcheck="false" autocomplete="off" enterkeyhint="done" onkeydown="onProductEditKey(event, ${idx})"/>
-      <input type="number" id="pedit-shelf-${idx}" value="${p.shelf_months || ''}" placeholder="mo" min="1" max="60"
-        inputmode="numeric" pattern="[0-9]*" enterkeyhint="done" onkeydown="onProductEditKey(event, ${idx})"
-        aria-label="Shelf life in months (blank for ${defaultShelfMonths})" style="max-width:62px;"/>
+    </div>
+    <label class="product-edit-label" for="pedit-shelf-${idx}">Shelf life — blank uses the default, ${escHtml(shelfLabel(defaultShelf))}</label>
+    <div class="product-edit-line shelf-input">
+      <input type="number" id="pedit-shelf-${idx}" value="${own ? own.n : ''}" placeholder="Default"
+        min="1" max="${SHELF_LIMITS[unit][1]}" inputmode="numeric" pattern="[0-9]*" enterkeyhint="done"
+        onkeydown="onProductEditKey(event, ${idx})"/>
+      <select id="pedit-shelf-unit-${idx}" class="unit-select" aria-label="Shelf life unit"
+        onchange="syncShelfMax('pedit-shelf-${idx}', this)" onkeydown="onProductEditKey(event, ${idx})">
+        <option value="months"${unit === 'months' ? ' selected' : ''}>months</option>
+        <option value="days"${unit === 'days' ? ' selected' : ''}>days</option>
+      </select>
     </div>
     <label class="product-edit-label" for="pedit-aliases-${idx}">Other names, separated by commas — typing any of these finds it</label>
     <textarea id="pedit-aliases-${idx}" rows="2"
@@ -3887,21 +3988,12 @@ function onProductEditKey(e, idx) {
   else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); renderProducts(); }
 }
 
-function readShelfInput(el) {
-  // → months, '' for "use the default", or null (and a toast) when invalid
-  const v = (el?.value || '').trim();
-  if (!v) return '';
-  const n = Number(v);
-  if (!Number.isInteger(n) || n < 1 || n > 60) { el.classList.add('error'); showToast('Shelf life must be 1–60 months'); return null; }
-  el.classList.remove('error');
-  return n;
-}
-
 async function saveProduct(idx) {
   const p         = shownProducts[idx];
   const newName   = (document.getElementById(`pedit-name-${idx}`)?.value || '').trim().toUpperCase();
   const newWtRaw  = (document.getElementById(`pedit-wt-${idx}`)?.value || '').trim();
-  const shelf     = readShelfInput(document.getElementById(`pedit-shelf-${idx}`));
+  const shelf     = readShelfInput(document.getElementById(`pedit-shelf-${idx}`),
+                                   document.getElementById(`pedit-shelf-unit-${idx}`));
   const aliases   = allergenTokens(document.getElementById(`pedit-aliases-${idx}`)?.value);
   const allergens = allergenTokens(document.getElementById(`pedit-allergens-${idx}`)?.value);
   const hotel     = getSelectedProductsHotel();
@@ -3911,10 +4003,11 @@ async function saveProduct(idx) {
   if (allergens.join(', ').length > 40) { showToast('Allergens must fit one label line — 40 characters at most'); return; }
 
   try {
-    // One request: the server renames, reweighs and sets everything else in a single write
+    // One request: the server renames, reweighs and sets everything else in a
+    // single write. No shelf life sent means the default.
     const r = await postJson('/products/update', {
-      old_product: p.name, product: newName, weight: normalizeWeightInput(newWtRaw), shelf_months: shelf, hotel,
-      aliases, allergens,
+      old_product: p.name, product: newName, weight: normalizeWeightInput(newWtRaw), hotel,
+      aliases, allergens, ...(shelf ? shelfBody(shelf) : {}),
     });
     if (!r) return;
     if (!r.ok) { showToast(r.data.error || 'Failed to update'); return; }
@@ -3929,7 +4022,8 @@ async function addProductHandler() {
   const name   = document.getElementById('newProduct').value.trim().toUpperCase();
   const weight = normalizeWeightInput(document.getElementById('newWeight').value);
   const shelfEl = document.getElementById('newShelf');
-  const shelf  = readShelfInput(shelfEl);
+  const unitEl  = document.getElementById('newShelfUnit');
+  const shelf  = readShelfInput(shelfEl, unitEl);
   const hotel  = getSelectedProductsHotel();
   if (!name||!weight) { showToast('Enter name and weight'); return; }
   if (shelf === null) return;
@@ -3943,13 +4037,15 @@ async function addProductHandler() {
   try {
     // Left out when blank, so re-adding an existing product keeps its shelf life
     const body = { product: name, weight, hotel };
-    if (shelf !== '') body.shelf_months = shelf;
+    if (shelf) Object.assign(body, shelfBody(shelf));
     const r = await postJson('/products/add', body);
     if (!r) return;
     if (!r.ok) { showToast(r.data.error || 'Failed'); return; }
     document.getElementById('newProduct').value='';
     document.getElementById('newWeight').value='';
     shelfEl.value='';
+    unitEl.value = defaultShelf.unit;
+    syncShelfMax('newShelf', unitEl);
     // The server's own words: a name it already knows (BADAM) updates that
     // product (ALMONDS) instead of adding a second one
     await loadProducts();

@@ -142,7 +142,7 @@ TOOR DAL | 5 | 1 KG
 | Field | Logic |
 |---|---|
 | Packed On | Today's date |
-| Use By | Packed On + the product's shelf life, or the default shelf life from Settings (2 months) when it sets none |
+| Use By | Packed On + the product's shelf life, or the default shelf life from Settings (2 months) when it sets none. A shelf life is in months or days (e.g. 45 days) |
 | Batch No | SRT + DDMMYY + 3-digit sequence (e.g. SRT020426001) |
 
 ---

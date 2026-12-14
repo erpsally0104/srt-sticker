@@ -22,6 +22,8 @@ names without a confident English equivalent.
 
 import re
 
+from shelf_life import shelf_from, shelf_fields
+
 # Allergen wording for the label: "CONTAINS: <these, comma-separated>".
 # FSSAI's list: cereals containing gluten, crustacean, milk, egg, fish,
 # peanut, tree nuts, soybean, sulphite (10 mg/kg and over).
@@ -216,9 +218,9 @@ def migrate(data: dict, default_hotel: str = "general"):
                 w = val.get("weight", "") if isinstance(val, dict) else str(val)
                 if _same_weight(w, weight):
                     folded.append(key)
-                    shelf = val.get("shelf_months") if isinstance(val, dict) else None
-                    if shelf and not entry.get("shelf_months"):
-                        entry["shelf_months"] = shelf
+                    shelf = shelf_from(val)
+                    if shelf and not shelf_from(entry):
+                        entry.update(shelf_fields(shelf))
                 else:
                     kept_apart.append((key, val))
 

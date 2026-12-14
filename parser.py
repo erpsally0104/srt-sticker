@@ -5,7 +5,8 @@ from dateutil.relativedelta import relativedelta
 import re
 
 from product_manager import lookup_product
-from settings_manager import get_default_shelf_months
+from settings_manager import get_default_shelf
+from shelf_life import add_shelf, describe_shelf
 
 
 @dataclass
@@ -253,7 +254,7 @@ def parse_message(
         if listed["name"] != product:
             requested_as = product
         product = listed["name"]
-    shelf_months = (listed["shelf_months"] if listed else None) or get_default_shelf_months()
+    shelf = (listed["shelf"] if listed else None) or get_default_shelf()
 
     if weight is None:
         if not listed or not listed["weight"]:
@@ -287,7 +288,7 @@ def parse_message(
         return None, f"⚠️ Invalid use-by date: {e}"
     # Counted from the packed date, not today, so a backdated packing date
     # does not stretch the shelf life.
-    expiry_dt = expiry_dt or (packed_dt + relativedelta(months=shelf_months))
+    expiry_dt = expiry_dt or add_shelf(packed_dt, shelf)
 
     packed_on_str, best_before_str = format_date_pair(packed_dt, expiry_dt)
 
@@ -399,6 +400,12 @@ def _parse_fssai(text: str) -> Tuple[Optional[PrintRequest], Optional[str]]:
     ), None
 
 
+def default_dates_note() -> str:
+    """The date defaults in one sentence, with the current default shelf life."""
+    return ("Defaults: Packed = today, Use By = Packed + the product's shelf life "
+            f"({describe_shelf(get_default_shelf())} if it sets none).")
+
+
 def _format_error() -> str:
     return (
         "❌ *Invalid format.* Use:\n\n"
@@ -411,8 +418,8 @@ def _format_error() -> str:
         "`TOOR DAL, 5, 2 kg`\n"
         "`TOOR DAL, 5, 2 kg, today, today + 6 months, taj`\n"
         "`TOOR DAL, 5, 2 kg, 15/04/2026, 15/07/2026`\n\n"
-        "_Dates are optional. Defaults: Packed = today, Use By = Packed + the product's shelf life (3 months if not set)._\n"
-        "_Date formats: today, today + N months, DD/MM/YYYY, DD-MM-YYYY_\n\n"
+        f"_Dates are optional. {default_dates_note()}_\n"
+        "_Date formats: today, today + N months, today + N days, DD/MM/YYYY, DD-MM-YYYY_\n\n"
         "*Ingredients sticker:*\n"
         "`Refined wheat flour, Rice Flour ;; i`\n"
         "`Refined wheat flour, Rice Flour ;; i 5`\n\n"

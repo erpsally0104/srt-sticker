@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from user_manager import is_admin, is_authorized, add_user, remove_user, list_users
 from product_manager import add_product, remove_product, list_products, list_hotels
 from batch_manager import get_next_batch_number
-from parser import parse_message
+from parser import parse_message, default_dates_note
 from printer import print_label, get_printer_status
 from print_queue import get_queue
 from logger import log_print
@@ -70,8 +70,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "`TOOR DAL, 5, 1 KG, 15/04/2026, 15/07/2026`\n"
         "`Refined wheat flour, Rice Flour ;; i`\n"
         "`13620011000563 ;; f 10`\n\n"
-        "_Dates are optional. Defaults: Packed = today, Use By = Packed + the product's shelf life (3 months if not set)._\n"
-        "_Date formats: today, today + N months, DD/MM/YYYY, DD-MM-YYYY_\n"
+        f"_Dates are optional. {default_dates_note()}_\n"
+        "_Date formats: today, today + N months, today + N days, DD/MM/YYYY, DD-MM-YYYY_\n"
         "Hotel defaults to *general* if not specified.\n"
         "Use /help to see all commands.",
         parse_mode="Markdown"
@@ -93,9 +93,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "`Product, Quantity, Weight`\n"
         "`Product, Quantity, Weight, PackedDate, BestBefore, Hotel`\n\n"
         "_Dates & Hotel are optional._\n"
-        "_Packed defaults to today, Use By to Packed + the product's shelf life (3 months if not set)._\n"
+        f"_{default_dates_note()}_\n"
         "_Products not in the list need a weight._\n"
-        "_Date formats: today, today + N months, DD/MM/YYYY, DD-MM-YYYY_\n"
+        "_Date formats: today, today + N months, today + N days, DD/MM/YYYY, DD-MM-YYYY_\n"
         "_Leave date empty (,,) to use default._\n\n"
         "*Ingredients sticker:*\n"
         "`Ingredients text ;; i`\n"

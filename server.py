@@ -1,7 +1,6 @@
 import io
 from datetime import datetime, timedelta, timezone
 
-from dateutil.relativedelta import relativedelta
 from flask import Flask, request, jsonify, send_file
 from flask_cors import CORS
 from functools import wraps
@@ -15,7 +14,7 @@ from batch_manager import get_next_batch_number
 from print_queue import get_queue
 from product_manager import (
     add_product, remove_product, update_product, add_hotel, list_hotels,
-    hotel_entries, all_hotel_entries, validate_shelf_months,
+    hotel_entries, all_hotel_entries,
     clean_aliases, clean_allergens, product_names,
     get_product_info, save_product_info,
 )
@@ -23,11 +22,12 @@ from product_info import clean_info
 from settings_manager import (
     get_settings, get_roll_type, set_roll_type, normalize_roll_type, set_geometry, GEOMETRY_DEFAULTS,
     get_label_text_settings, set_label_text_settings, LABEL_TEXT_DEFAULTS,
-    get_default_shelf_months, set_date_settings, DATE_DEFAULTS,
+    get_default_shelf, set_date_settings, DATE_KEYS,
     set_brand_settings, BRAND_DEFAULTS,
     set_print_settings, PRINT_DEFAULTS,
     set_doc_settings, DOC_DEFAULTS,
 )
+from shelf_life import validate_shelf, add_shelf
 from templates_manager import list_templates, save_template, remove_template
 from doc_printer import (get_doc_queue, check_printer_choice, printer_choices,
                          settings_changed as doc_settings_changed, MAX_UPLOAD_MB, MAX_COPIES)
@@ -213,8 +213,9 @@ def update_app_settings():
         if err:
             return jsonify({"error": err}), 400
 
-    # Date defaults — the shelf life used when a product sets none (optional)
-    date_updates = {k: body[k] for k in body if k in DATE_DEFAULTS}
+    # Date defaults — the shelf life used when a product sets none, as
+    # default_shelf_months or default_shelf_days (optional)
+    date_updates = {k: body[k] for k in body if k in DATE_KEYS}
     if date_updates:
         applied, err = set_date_settings(date_updates)
         if err:
@@ -260,9 +261,15 @@ def get_products():
     return jsonify({"by_hotel": all_hotel_entries(), "hotels": hotels})
 
 
+SHELF_KEYS = ("shelf_months", "shelf_days")
+
+
 def _shelf_from_body(body):
-    """(months or None, error or None) from an optional shelf_months field."""
-    return validate_shelf_months(body.get("shelf_months"))
+    """
+    ((n, unit) or None, error or None) from the shelf_months or shelf_days
+    field. Neither, or a blank one, means "use the default shelf life".
+    """
+    return validate_shelf(body.get("shelf_months"), body.get("shelf_days"))
 
 
 def _names_from_body(body):
@@ -294,8 +301,9 @@ def api_add_product():
     fields, err = _names_from_body(body)
     if err:
         return jsonify({"error": err}), 400
-    if "shelf_months" in body:
-        fields["shelf_months"], err = _shelf_from_body(body)
+    # Left out, the product keeps the shelf life it has
+    if any(k in body for k in SHELF_KEYS):
+        fields["shelf"], err = _shelf_from_body(body)
         if err:
             return jsonify({"error": err}), 400
     result = add_product(product, weight, hotel, **fields)
@@ -320,7 +328,7 @@ def api_update_product():
     fields, err = _names_from_body(body)
     if err:
         return jsonify({"error": err}), 400
-    ok, message = update_product(old, product, weight, hotel, shelf_months=shelf, **fields)
+    ok, message = update_product(old, product, weight, hotel, shelf=shelf, **fields)
     if not ok:
         return jsonify({"error": message}), 400
     return jsonify({"message": message})
@@ -550,7 +558,7 @@ def test_print():
         return jsonify({"error": err}), 400
     roll = roll or get_roll_type()
     today = datetime.now()
-    packed, expiry = format_date_pair(today, today + relativedelta(months=get_default_shelf_months()))
+    packed, expiry = format_date_pair(today, add_shelf(today, get_default_shelf()))
     # Two on a 2-up roll, so both columns can be checked for alignment
     qty = 2 if roll == "double" else 1
     req = PrintRequest(product="TEST LABEL", weight="1 kg", quantity=qty,

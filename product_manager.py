@@ -3,7 +3,8 @@ import os
 import re
 import shutil
 
-from settings_manager import get_default_shelf_months, SHELF_MONTHS_LIMITS
+from settings_manager import get_default_shelf
+from shelf_life import shelf_from, shelf_fields, describe_shelf
 from product_catalog import migrate as migrate_to_english, norm
 from product_info import seed_info
 
@@ -11,9 +12,6 @@ PRODUCTS_FILE = os.path.join(os.path.dirname(__file__), "products.json")
 BACKUP_FILE   = PRODUCTS_FILE + ".bak"
 
 DEFAULT_HOTEL  = "general"
-
-# A product's own shelf life overrides the configurable default in settings
-SHELF_MONTHS_RANGE = SHELF_MONTHS_LIMITS
 
 # Hotel names travel as one bare word: the 6th comma field of a Telegram
 # print line, and the last argument of /removeproduct.
@@ -24,6 +22,9 @@ HOTEL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,29}$")
 # "allergens": [...], "ingredients": "...", "nutrition": {...}} with only
 # the keys it uses. Plain strings stay the norm so older files,
 # recover_products.py and hand edits keep working.
+#
+# A shelf life is "shelf_months" or "shelf_days", never both, and overrides
+# the default in settings. In code it is (n, unit): see shelf_life.py.
 #
 # Aliases are the other names a product is typed as (PHALLI for PEANUTS);
 # allergens print on the label as "CONTAINS: ...". A hotel's entry that sets
@@ -42,7 +43,8 @@ def _entry_weight(val) -> str:
 
 
 def _entry_shelf(val):
-    return val.get("shelf_months") if isinstance(val, dict) else None
+    """(n, unit) or None."""
+    return shelf_from(val)
 
 
 def _entry_aliases(val) -> list:
@@ -60,9 +62,9 @@ def _entry_info(val) -> dict:
     return {k: val[k] for k in ("ingredients", "nutrition") if val.get(k)}
 
 
-def _make_entry(weight: str, shelf_months, aliases=None, allergens=None, info=None):
-    extra = {k: v for k, v in (("shelf_months", shelf_months), ("aliases", aliases),
-                               ("allergens", allergens)) if v}
+def _make_entry(weight: str, shelf, aliases=None, allergens=None, info=None):
+    extra = {**shelf_fields(shelf),
+             **{k: v for k, v in (("aliases", aliases), ("allergens", allergens)) if v}}
     # Edits on the Products tab rebuild the entry, so the saved info is
     # handed back in here every time, or it would be lost.
     extra.update({k: v for k, v in (info or {}).items() if v})
@@ -100,20 +102,6 @@ def clean_allergens(raw):
     if len(", ".join(out)) > MAX_ALLERGEN_LEN:
         return None, f"Allergens must fit one label line — {MAX_ALLERGEN_LEN} characters at most"
     return out, None
-
-
-def validate_shelf_months(raw):
-    """Returns (months or None, error or None). Blank means 'use the default'."""
-    if raw is None or str(raw).strip() == "":
-        return None, None
-    try:
-        months = int(str(raw).strip())
-    except ValueError:
-        return None, "Shelf life must be a whole number of months"
-    lo, hi = SHELF_MONTHS_RANGE
-    if not lo <= months <= hi:
-        return None, f"Shelf life must be between {lo} and {hi} months"
-    return months, None
 
 
 def _read_json(path):
@@ -302,9 +290,10 @@ def resolve_name(product: str, hotel: str = DEFAULT_HOTEL, data: dict = None, ty
 
 def lookup_product(product: str, hotel: str = DEFAULT_HOTEL, typos: bool = True):
     """
-    The listed product a typed name means, as {"name", "weight",
-    "shelf_months", "allergens", "how"}, or None if it is not listed. The
-    hotel's own entry wins; otherwise it falls back to General.
+    The listed product a typed name means, as {"name", "weight", "shelf",
+    "allergens", "how"}, or None if it is not listed. shelf is (n, unit),
+    or None when the product sets no shelf life of its own. The hotel's own
+    entry wins; otherwise it falls back to General.
     """
     data = _load()
     name, how = resolve_name(product, hotel, data, typos=typos)
@@ -312,7 +301,7 @@ def lookup_product(product: str, hotel: str = DEFAULT_HOTEL, typos: bool = True)
         return None
     for listed, val, _, allergens in _merged(data, hotel):
         if listed == name:
-            return {"name": name, "weight": _entry_weight(val), "shelf_months": _entry_shelf(val),
+            return {"name": name, "weight": _entry_weight(val), "shelf": _entry_shelf(val),
                     "allergens": allergens, "how": how}
     return None
 
@@ -335,14 +324,14 @@ def product_names(product: str, hotel: str = DEFAULT_HOTEL) -> list:
 
 def find_product(product: str, hotel: str = DEFAULT_HOTEL):
     """
-    Returns (weight, shelf_months) for a listed product, or None if it is
-    not listed. shelf_months is None when the product does not set one.
+    Returns (weight, shelf) for a listed product, or None if it is not
+    listed. shelf is (n, unit), or None when the product does not set one.
 
     There is deliberately no default weight: a guessed net quantity on a
     label is worse than refusing to print it.
     """
     found = lookup_product(product, hotel)
-    return (found["weight"], found["shelf_months"]) if found else None
+    return (found["weight"], found["shelf"]) if found else None
 
 
 # ── Ingredients & nutrition sticker ───────────
@@ -434,11 +423,12 @@ def _check_aliases(prods: dict, skip_key, name: str, aliases: list):
 
 
 def add_product(product: str, weight: str, hotel: str = DEFAULT_HOTEL,
-                shelf_months=_KEEP, aliases=_KEEP, allergens=_KEEP) -> str:
+                shelf=_KEEP, aliases=_KEEP, allergens=_KEEP) -> str:
     """
     Add or update a product. A field left out keeps what the product
-    already has. A name the list already knows — the product's own, or one
-    of its other names — updates that product rather than adding a second.
+    already has; shelf is (n, unit), or None for the default. A name the
+    list already knows — the product's own, or one of its other names —
+    updates that product rather than adding a second.
     """
     product = product.upper().strip()
     weight = weight.upper().strip()
@@ -454,7 +444,7 @@ def add_product(product: str, weight: str, hotel: str = DEFAULT_HOTEL,
     old     = hotel_products.get(old_key) if old_key is not None else None
     keep    = lambda new, current: current if new is _KEEP else new
     entry = _make_entry(weight,
-                        keep(shelf_months, _entry_shelf(old)),
+                        keep(shelf, _entry_shelf(old)),
                         keep(aliases, _entry_aliases(old)),
                         keep(allergens, _entry_allergens(old)),
                         _entry_info(old))
@@ -474,12 +464,13 @@ def add_product(product: str, weight: str, hotel: str = DEFAULT_HOTEL,
 
 
 def update_product(old_product: str, product: str, weight: str,
-                   hotel: str = DEFAULT_HOTEL, shelf_months=None,
+                   hotel: str = DEFAULT_HOTEL, shelf=None,
                    aliases=_KEEP, allergens=_KEEP):
     """
-    Edit a product in place: name, weight, shelf life, other names and
-    allergens in one write. A renamed product keeps its old name as one of
-    its other names, so what people are used to typing still finds it.
+    Edit a product in place: name, weight, shelf life ((n, unit), or None
+    for the default), other names and allergens in one write. A renamed
+    product keeps its old name as one of its other names, so what people
+    are used to typing still finds it.
 
     The web UI used to rename by removing the old name and then adding the
     new one as two requests; if the second failed, the product was gone.
@@ -509,7 +500,7 @@ def update_product(old_product: str, product: str, weight: str,
     names, err = _check_aliases(prods, old_key, product, names)
     if err:
         return False, f"{err} in [{hotel}]"
-    entry = _make_entry(weight, shelf_months, names,
+    entry = _make_entry(weight, shelf, names,
                         _entry_allergens(old) if allergens is _KEEP else allergens,
                         _entry_info(old))
 
@@ -571,12 +562,12 @@ def list_products(hotel: str = None) -> str:
         lines = [f"📦 *Product List [{hotel}]:*"]
         for product, val in hotel_products.items():
             shelf = _entry_shelf(val)
-            shelf_txt = f" ({shelf} mo shelf life)" if shelf else ""
+            shelf_txt = f" ({describe_shelf(shelf)} shelf life)" if shelf else ""
             allergen_txt = " ⚠️" if _entry_allergens(val) else ""
             lines.append(f"  • {product} → {_entry_weight(val)}{shelf_txt}{allergen_txt}")
         lines.append(
             "\n_Unlisted products need a weight in the message. "
-            f"Shelf life defaults to {get_default_shelf_months()} months. "
+            f"Shelf life defaults to {describe_shelf(get_default_shelf())}. "
             "⚠️ = prints an allergen line. Old and local names (PHALLI, BADAM) still work._"
         )
         return "\n".join(lines)
@@ -595,17 +586,22 @@ def list_hotels() -> list:
     return list(data.keys())
 
 
+def _api_entry(name, val) -> dict:
+    """One product as the web UI reads it. At most one of shelf_months / shelf_days is set."""
+    shelf = _entry_shelf(val)
+    return {"name": name, "weight": _entry_weight(val),
+            "shelf_months": shelf[0] if shelf and shelf[1] == "months" else None,
+            "shelf_days":   shelf[0] if shelf and shelf[1] == "days" else None,
+            "aliases": _entry_aliases(val), "allergens": _entry_allergens(val)}
+
+
 def hotel_entries(hotel: str, data: dict = None) -> list:
-    """[{name, weight, shelf_months, aliases, allergens}, ...] for one hotel's own list."""
+    """[{name, weight, shelf_months, shelf_days, aliases, allergens}, ...] for one hotel's own list."""
     data = _load() if data is None else data
-    return [
-        {"name": k, "weight": _entry_weight(v), "shelf_months": _entry_shelf(v),
-         "aliases": _entry_aliases(v), "allergens": _entry_allergens(v)}
-        for k, v in data.get(hotel.lower(), {}).items()
-    ]
+    return [_api_entry(k, v) for k, v in data.get(hotel.lower(), {}).items()]
 
 
 def all_hotel_entries() -> dict:
-    """{hotel: [{name, weight, shelf_months, aliases, allergens}, ...]} for every hotel."""
+    """{hotel: [{name, weight, shelf_months, shelf_days, aliases, allergens}, ...]} for every hotel."""
     data = _load()
     return {h: hotel_entries(h, data) for h in data}

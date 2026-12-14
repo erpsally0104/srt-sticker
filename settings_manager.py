@@ -2,6 +2,8 @@ import json
 import os
 import re
 
+from shelf_life import shelf_from, shelf_fields, validate_shelf
+
 SETTINGS_FILE = os.path.join(os.path.dirname(__file__), "settings.json")
 
 # Label types, one per roll the printer can hold:
@@ -115,15 +117,16 @@ BRAND_DEFAULTS = {
 VALID_BRAND_MARKS = {"®", "™", ""}   # (R), (TM), none
 
 # ── Date defaults ──────────────────────────────
-# Use By = Packed + this many months for any product that does not set its
-# own shelf life. A setting rather than a constant because it is a business
-# decision: FSSAI fixes the FORMAT of the two dates, not the shelf life.
+# Use By = Packed + this shelf life for any product that does not set its
+# own. A setting rather than a constant because it is a business decision:
+# FSSAI fixes the FORMAT of the two dates, not the shelf life.
+#
+# Stored as ONE of the two keys, whichever unit was picked (see
+# shelf_life.py); the months key below only fills in when neither is set.
 DATE_DEFAULTS = {
     "default_shelf_months": 2,
 }
-
-# (min, max) months, for both this default and a product's own shelf life
-SHELF_MONTHS_LIMITS = (1, 60)
+DATE_KEYS = ("default_shelf_months", "default_shelf_days")
 
 # ── Document printer (Docs tab) ────────────────
 # The office printer the Docs tab prints files on, and how often the server
@@ -173,6 +176,9 @@ def _load() -> dict:
     # Ensure all default keys exist
     changed = False
     for key, val in DEFAULT_SETTINGS.items():
+        # A default shelf life in days stands in for the months key
+        if key in DATE_KEYS and any(k in data for k in DATE_KEYS):
+            continue
         if key not in data:
             data[key] = val
             changed = True
@@ -312,37 +318,32 @@ def set_print_settings(updates: dict):
 
 
 # ── Date settings ─────────────────────────────────
-def get_default_shelf_months() -> int:
-    """Months added to the packed date when a product sets no shelf life."""
-    lo, hi = SHELF_MONTHS_LIMITS
-    try:
-        val = int(_load().get("default_shelf_months", DATE_DEFAULTS["default_shelf_months"]))
-    except (TypeError, ValueError):
-        return DATE_DEFAULTS["default_shelf_months"]
-    return max(lo, min(hi, val))
+def get_default_shelf():
+    """(n, "months" | "days"): the shelf life of a product that sets none."""
+    return (shelf_from(_load(), prefix="default_")
+            or (DATE_DEFAULTS["default_shelf_months"], "months"))
 
 
 def set_date_settings(updates: dict):
     """
-    Update the date defaults. Returns (applied_dict, None) on success or
-    (None, error_message) if a value is not a whole number in range.
+    Set the default shelf life from default_shelf_months or
+    default_shelf_days (one of them). Returns (applied_dict, None) on
+    success or (None, error_message) if it is not a whole number in range.
     """
+    updates = {k: v for k, v in (updates or {}).items() if k in DATE_KEYS}
     if not updates:
         return {}, None
+    shelf, err = validate_shelf(updates.get("default_shelf_months"),
+                                updates.get("default_shelf_days"))
+    if err:
+        return None, err.replace("Shelf life", "Default shelf life", 1)
+    if shelf is None:
+        return None, "Default shelf life cannot be blank"
     data = _load()
-    applied = {}
-    lo, hi = SHELF_MONTHS_LIMITS
-    for key, raw in updates.items():
-        if key not in DATE_DEFAULTS:
-            continue
-        try:
-            val = int(str(raw).strip())
-        except (TypeError, ValueError):
-            return None, "Default shelf life must be a whole number of months"
-        if not lo <= val <= hi:
-            return None, f"Default shelf life must be between {lo} and {hi} months"
-        data[key] = val
-        applied[key] = val
+    for key in DATE_KEYS:
+        data.pop(key, None)            # the other unit's key goes
+    applied = shelf_fields(shelf, prefix="default_")
+    data.update(applied)
     _save(data)
     return applied, None
 
