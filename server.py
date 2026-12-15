@@ -376,20 +376,28 @@ def api_save_product_info():
     return jsonify({"message": message, **get_product_info(product, hotel)})
 
 
-def _attach_info(req, raw):
+def _attach_info(req, raw, only=False):
     """
     Give a product label the ingredients & nutrition sticker a job asks for
-    with "info". Returns an error for values the sticker can't print, or
-    None (also when the job asks for none).
+    with "info". With only ("info_only"), that sticker prints alone in
+    place of the product label: label type "info", so like the other
+    stickers it gets no batch number and no History entry. Returns an
+    error for values the sticker can't print, or None (also when the job
+    asks for none).
     """
-    if raw is None or req.label_type != "product":
+    if req.label_type != "product":
         return None
+    if raw is None:
+        return "Ingredients & nutrition sticker only, but no ingredients or nutrition given" if only else None
     info, err = clean_info(raw)
     if err:
         return f"Ingredients & nutrition sticker: {err}"
-    req.info_sticker = True
-    req.ingredients  = info["ingredients"]
-    req.nutrition    = info["nutrition"]
+    req.ingredients = info["ingredients"]
+    req.nutrition   = info["nutrition"]
+    if only:
+        req.label_type = "info"
+    else:
+        req.info_sticker = True
     return None
 
 
@@ -470,10 +478,11 @@ def print_labels():
         line = job.get("line", "").strip()
         if not line:
             continue
+        only = bool(job.get("info_only"))
         req, error = parse_message(line, hotel=hotel, packed_on=packed_on, best_before=best_before,
-                                   as_typed=bool(job.get("as_typed")))
+                                   as_typed=bool(job.get("as_typed")), need_weight=not only)
         if not error:
-            error = _attach_info(req, job.get("info"))
+            error = _attach_info(req, job.get("info"), only)
         if error:
             entries.append(("fail", line, error))
         else:
@@ -505,6 +514,7 @@ def print_labels():
             "requested_as": req.requested_as,
             "as_typed":    req.as_typed,
             "info_sticker": req.info_sticker,
+            "info_only":   req.label_type == "info",
             "error":       None,
         })
 
@@ -516,7 +526,8 @@ def print_labels():
 def preview_label():
     """
     Render one label to a PNG exactly as it would print, without queueing
-    it; with its ingredients & nutrition sticker under it when the item has one.
+    it; with its ingredients & nutrition sticker under it when the item has
+    one, or that sticker alone when the item prints only it ("info_only").
     """
     body  = request.get_json() or {}
     line  = (body.get("line") or "").strip()
@@ -528,10 +539,11 @@ def preview_label():
     roll, err = _roll_from_body(body)
     if err:
         return jsonify({"error": err}), 400
+    only = bool(body.get("info_only"))
     req, error = parse_message(line, hotel=hotel, packed_on=packed_on, best_before=best_before,
-                               as_typed=bool(body.get("as_typed")))
+                               as_typed=bool(body.get("as_typed")), need_weight=not only)
     if not error:
-        error = _attach_info(req, body.get("info"))
+        error = _attach_info(req, body.get("info"), only)
     if error:
         return jsonify({"error": error}), 400
     req.roll_type = roll

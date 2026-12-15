@@ -16,7 +16,8 @@ class PrintRequest:
     quantity: int
     packed_on: str
     best_before: str
-    label_type: str = "product"  # "product", "ingredients" or "fssai"
+    label_type: str = "product"  # "product", "ingredients", "fssai", or "info": a
+                                 # product's ingredients & nutrition sticker alone
     ingredients: str = ""        # raw ingredients text for ingredients labels, and
                                  # for a product label's info sticker
     hotel: str = "general"       # hotel/client this product belongs to
@@ -167,9 +168,13 @@ def parse_message(
     packed_on: str = None,
     best_before: str = None,
     as_typed: bool = False,
+    need_weight: bool = True,
 ) -> Tuple[Optional[PrintRequest], Optional[str]]:
     """
     Parses a print request message.
+
+    need_weight=False lets a product with no weight through with a blank
+    one, for a sticker that doesn't print it (ingredients & nutrition only).
 
     as_typed prints the product name exactly as typed. The product's weight,
     shelf life and allergens still apply when the name is one the list
@@ -256,6 +261,8 @@ def parse_message(
         product = listed["name"]
     shelf = (listed["shelf"] if listed else None) or get_default_shelf()
 
+    if weight is None and not need_weight and not (listed and listed["weight"]):
+        weight = ""
     if weight is None:
         if not listed or not listed["weight"]:
             # This used to print a made-up 500 g. The net quantity is a

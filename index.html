@@ -673,6 +673,10 @@ body:has(.tab-page.active .reprint-bar.show) .toast { bottom: 8.5rem; }
 }
 .info-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--saffron); cursor: pointer; }
 .info-toggle:has(input:checked) { color: var(--saffron-dark); }
+.info-toggles { display: flex; align-items: center; flex-wrap: wrap; gap: 0 18px; }
+/* "Sticker only" is a choice about the sticker, so it shows once there is one */
+.info-toggles:not(:has(input[id^="info-"]:checked)) .info-only { display: none; }
+.job-card.info-only [id^="wt-"], .job-card.info-only .uom-badge { opacity: 0.45; }
 .info-panel { margin-top: 8px; padding: 10px; border: 1.5px dashed #ccc; background: #fff; }
 .info-panel textarea {
   width: 100%; border: 2px solid var(--border); padding: 8px 10px;
@@ -2686,15 +2690,21 @@ function refreshUseBy() {
     const meta = document.getElementById(`meta-${id}`);
     const name = (document.getElementById(`prod-${id}`)?.value || '').trim();
     if (!meta) return;
-    if (!name || !packed) { meta.textContent = ''; return; }
+    // A sticker-only item prints no dates, so it has no say in Use By
+    const infoOnly = isInfoOnly(id);
+    if (!name || (!packed && !infoOnly)) { meta.textContent = ''; return; }
     const asTyped = isAsTyped(id);
     const entry  = productEntry(name, asTyped);
-    const shelf  = shelfFor(name, asTyped);
-    if (shelfOf(entry)) anyOwnShelf = true;
-    const expiry = useByAuto ? addShelf(packed, shelf) : parseInputDate(bbEl.value);
-    if (useByAuto) shelves.set(shelfKey(shelf), shelf);
-    if (!expiry) { meta.textContent = ''; return; }
-    const [p, e] = printedDatePair(packed, expiry);
+    let prints = 'Prints: ingredients & nutrition sticker only, no product label (no weight, dates or batch number)';
+    if (!infoOnly) {
+      const shelf  = shelfFor(name, asTyped);
+      if (shelfOf(entry)) anyOwnShelf = true;
+      const expiry = useByAuto ? addShelf(packed, shelf) : parseInputDate(bbEl.value);
+      if (useByAuto) shelves.set(shelfKey(shelf), shelf);
+      if (!expiry) { meta.textContent = ''; return; }
+      const [p, e] = printedDatePair(packed, expiry);
+      prints = `Prints: Packed ${p} · Use By ${e}` + (useByAuto ? ` (${shelfLabel(shelf)} shelf life)` : '');
+    }
     const asTypedNote = asTyped
       ? `Prints as typed: ${name.toUpperCase()}${entry ? '' : ' (not in the product list)'} · `
       : '';
@@ -2706,8 +2716,7 @@ function refreshUseBy() {
         + ' · '
       : '';
     meta.innerHTML = escHtml(asTypedNote) + swap
-      + escHtml(`Prints: Packed ${p} · Use By ${e}` + (useByAuto ? ` (${shelfLabel(shelf)} shelf life)` : '')
-      + (entry?.allergens?.length ? ` · Contains ${entry.allergens.join(', ')}` : ''));
+      + escHtml(prints + (entry?.allergens?.length ? ` · Contains ${entry.allergens.join(', ')}` : ''));
   });
   if (useByAuto && packed) {
     // One shared shelf life shows as a date; mixed ones leave the box empty
@@ -2971,10 +2980,16 @@ function addRow(product='', qty='', weight='', asTyped=false, info=null) {
         Print as typed
       </label>
     </div>
-    <label class="info-toggle" title="Print an ingredients & nutrition sticker after each of these labels">
-      <input type="checkbox" id="info-${id}" onchange="onInfoToggle(${id})"/>
-      + Ingredients &amp; nutrition sticker
-    </label>
+    <div class="info-toggles">
+      <label class="info-toggle" title="Print an ingredients & nutrition sticker after each of these labels">
+        <input type="checkbox" id="info-${id}" onchange="onInfoToggle(${id})"/>
+        + Ingredients &amp; nutrition sticker
+      </label>
+      <label class="info-toggle info-only" title="Print only the ingredients & nutrition stickers: no product label, so no weight, dates or batch number">
+        <input type="checkbox" id="infoonly-${id}" onchange="onInfoToggle(${id})"/>
+        Sticker only, no product label
+      </label>
+    </div>
     <div class="info-panel" id="infopanel-${id}" hidden>
       <div class="info-note" id="infonote-${id}" aria-live="polite"></div>
       <label class="form-label" for="ing-${id}">Ingredients</label>
@@ -3008,6 +3023,8 @@ function addRow(product='', qty='', weight='', asTyped=false, info=null) {
 
 // ── Ingredients & nutrition sticker ──────────
 const isInfoOn = id => !!document.getElementById(`info-${id}`)?.checked;
+// The item prints its ingredients & nutrition sticker alone, without the product label
+const isInfoOnly = id => isInfoOn(id) && !!document.getElementById(`infoonly-${id}`)?.checked;
 const rowProduct = id => (document.getElementById(`prod-${id}`)?.value || '').trim().toUpperCase();
 // The product an item's info is looked up for: its name, in the print hotel
 const infoKey = id => `${getSelectedPrintHotel()}|${normName(rowProduct(id))}`;
@@ -3015,9 +3032,18 @@ const infoKey = id => `${getSelectedPrintHotel()}|${normName(rowProduct(id))}`;
 function onInfoToggle(id) {
   const on = isInfoOn(id);
   document.getElementById(`infopanel-${id}`).hidden = !on;
+  syncInfoOnly(id);
   clearRowError(id);
   if (on) syncRowInfo(id);
   refreshAfterChange();
+}
+
+// A sticker-only item prints no weight, so its weight field steps back
+function syncInfoOnly(id) {
+  const only = isInfoOnly(id);
+  document.getElementById(`row-${id}`)?.classList.toggle('info-only', only);
+  const wt = document.getElementById(`wt-${id}`);
+  if (wt) wt.title = only ? 'Not printed: the ingredients & nutrition sticker has no weight' : '';
 }
 
 function setInfoNote(id, text) {
@@ -3157,13 +3183,15 @@ function captureRowInfo(id) {
   const st = rowInfo[id] || {};
   const nutrition = {};
   NUTRI_FIELDS.forEach(([k]) => { nutrition[k] = document.getElementById(`nut-${id}-${k}`)?.value ?? ''; });
-  return { ingredients: document.getElementById(`ing-${id}`)?.value || '', nutrition,
+  return { ingredients: document.getElementById(`ing-${id}`)?.value || '', nutrition, only: isInfoOnly(id),
            key: st.key || '', edited: !!st.edited, saved: !!st.saved, source: st.source || '' };
 }
 
 function restoreRowInfo(id, info) {
   document.getElementById(`info-${id}`).checked = true;
+  document.getElementById(`infoonly-${id}`).checked = !!info.only;
   document.getElementById(`infopanel-${id}`).hidden = false;
+  syncInfoOnly(id);
   document.getElementById(`ing-${id}`).value = info.ingredients || '';
   NUTRI_FIELDS.forEach(([k]) => {
     const el = document.getElementById(`nut-${id}-${k}`);
@@ -3468,6 +3496,8 @@ function rowLine(id) {
     setRowError(id, 'Quantity must be a whole number from 1 to 500.');
     return null;
   }
+  // The sticker alone prints no weight, so none is needed, or sent
+  if (isInfoOnly(id)) return `${prod},${qty}`;
   // A product that isn't in the list has no weight to fall back on
   if (!wt && !productEntry(prod, isAsTyped(id))) {
     wtEl?.classList.add('error');
@@ -3500,6 +3530,7 @@ async function submitPrint() {
       const info = rowInfoPayload(id);
       if (info.error) { setRowError(id, info.error); hasError = true; return; }
       job.info = info;
+      if (isInfoOnly(id)) job.info_only = true;
     }
     jobs.push(job);
     jobRowIds.push(id);
@@ -3590,10 +3621,11 @@ function showResults(results) {
       d.innerHTML = `
         <div class="result-icon">✅</div>
         <div>
-          <div class="result-product">${escHtml(r.product)}${r.requested_as ? ` <span class="result-typed">(typed ${escHtml(r.requested_as)})</span>` : ''}${r.as_typed ? ' <span class="result-typed">(as typed)</span>' : ''} × ${escHtml(r.quantity)}${r.info_sticker ? ' <span class="result-typed">+ ingredients &amp; nutrition sticker each</span>' : ''} — queued</div>
-          <div class="result-detail">
-            ${escHtml(r.weight)} · Packed: ${escHtml(r.packed_on)} · Use By: ${escHtml(r.best_before)}${r.allergens ? ` · Contains: ${escHtml(r.allergens)}` : ''}<br>
-            Batch: <span class="result-batch">${escHtml(r.batch_no)}</span>
+          <div class="result-product">${escHtml(r.product)}${r.requested_as ? ` <span class="result-typed">(typed ${escHtml(r.requested_as)})</span>` : ''}${r.as_typed ? ' <span class="result-typed">(as typed)</span>' : ''} × ${escHtml(r.quantity)}${r.info_sticker ? ' <span class="result-typed">+ ingredients &amp; nutrition sticker each</span>' : ''}${r.info_only ? ' <span class="result-typed">ingredients &amp; nutrition stickers only</span>' : ''} — queued</div>
+          <div class="result-detail">${r.info_only
+            ? `No product label, so no weight, dates or batch number${r.allergens ? ` · Contains: ${escHtml(r.allergens)}` : ''}`
+            : `${escHtml(r.weight)} · Packed: ${escHtml(r.packed_on)} · Use By: ${escHtml(r.best_before)}${r.allergens ? ` · Contains: ${escHtml(r.allergens)}` : ''}<br>
+            Batch: <span class="result-batch">${escHtml(r.batch_no)}</span>`}
           </div>
         </div>`;
     } else {
@@ -3710,7 +3742,8 @@ function setQty(id, n) {
 
 // ── Summary + button state ───────────────────
 // `rows2up`: rows on a 2-up roll, worked out as the print queue lays them:
-// an item with info stickers puts each label beside its own, starting a row.
+// an item with info stickers puts each label beside its own, starting a row;
+// an item printing its info stickers alone lays them out like plain labels.
 function computeTotals() {
   let items = 0, stickers = 0, infos = 0, units = 0;
   document.querySelectorAll('.job-card').forEach(row => {
@@ -3718,9 +3751,10 @@ function computeTotals() {
     const prod = (document.getElementById(`prod-${id}`)?.value||'').trim();
     const qty  = parseInt(document.getElementById(`qty-${id}`)?.value||'0');
     if (!(prod && qty > 0)) return;
-    items++; stickers += qty;
-    if (isInfoOn(id)) { infos += qty; units += (units % 2) + 2 * qty; }
-    else units += qty;
+    items++;
+    if (isInfoOnly(id)) { infos += qty; units += qty; }
+    else if (isInfoOn(id)) { stickers += qty; infos += qty; units += (units % 2) + 2 * qty; }
+    else { stickers += qty; units += qty; }
   });
   return { items, stickers: stickers + infos, infos, rows2up: Math.ceil(units / 2) };
 }
@@ -4516,9 +4550,9 @@ function queueRowHtml(j) {
     <div class="queue-item ${escHtml(s)}">
       <div class="queue-status">${icon}</div>
       <div class="queue-info">
-        <div class="queue-product">${escHtml(j.product)} × ${escHtml(j.quantity)}${rollBadge(j.roll_type)}${j.info_sticker ? ' <span class="badge badge-ui" title="Each label is followed by its ingredients & nutrition sticker">+ ingredients &amp; nutrition</span>' : ''}${j.test ? ' <span class="badge badge-ui">test</span>' : ''}</div>
+        <div class="queue-product">${escHtml(j.product)} × ${escHtml(j.quantity)}${rollBadge(j.roll_type)}${j.info_sticker ? ' <span class="badge badge-ui" title="Each label is followed by its ingredients & nutrition sticker">+ ingredients &amp; nutrition</span>' : ''}${j.label_type === 'info' ? ' <span class="badge badge-ui" title="Only the ingredients & nutrition sticker, no product label">ingredients &amp; nutrition only</span>' : ''}${j.test ? ' <span class="badge badge-ui">test</span>' : ''}</div>
         <div class="queue-detail">
-          ${j.weight ? escHtml(j.weight) + ' · ' : ''}${escHtml(when)}${j.batch_no ? ' · Batch: ' + escHtml(j.batch_no) : ''}
+          ${j.weight && j.label_type !== 'info' ? escHtml(j.weight) + ' · ' : ''}${escHtml(when)}${j.batch_no ? ' · Batch: ' + escHtml(j.batch_no) : ''}
           ${j.source === 'telegram' ? ' · <span class="badge badge-telegram">telegram</span>' : ''}
         </div>
         ${s === 'failed' ? `<div class="queue-error">${escHtml(j.error || 'Printer error')} — nothing was printed for this job. Fix the printer, then Retry.</div>` : ''}
@@ -4856,7 +4890,8 @@ function closePreview() {
 async function previewRow(id) {
   const prod = (document.getElementById(`prod-${id}`)?.value || '').trim().toUpperCase();
   if (!prod) { document.getElementById(`prod-${id}`)?.focus(); showToast('Enter a product to preview'); return; }
-  const wt = (document.getElementById(`wt-${id}`)?.value || '').trim();
+  const only = isInfoOnly(id);
+  const wt = only ? '' : (document.getElementById(`wt-${id}`)?.value || '').trim();
   let info = null;
   if (isInfoOn(id)) {
     await syncRowInfo(id);
@@ -4871,8 +4906,11 @@ async function previewRow(id) {
     packed_on:   formatDateForServer(document.getElementById('packedDate')?.value || ''),
     best_before: useByAuto ? '' : formatDateForServer(document.getElementById('bestBeforeDate')?.value || ''),
     ...(info ? { info } : {}),
-  }, (info ? 'Each label prints with this ingredients & nutrition sticker straight after it. ' : '')
-     + 'The batch number is shown as xxx here; the real one is assigned when it prints.');
+    ...(only ? { info_only: true } : {}),
+  }, only
+     ? 'Only this ingredients & nutrition sticker prints for this item, with no product label.'
+     : (info ? 'Each label prints with this ingredients & nutrition sticker straight after it. ' : '')
+       + 'The batch number is shown as xxx here; the real one is assigned when it prints.');
 }
 
 function previewIngredients() {

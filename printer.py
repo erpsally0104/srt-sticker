@@ -1347,12 +1347,15 @@ _render_lock = threading.RLock()
 
 def render_label(req, batch_no: str = ""):
     """
-    Render a single label (product, ingredients or FSSAI logo) to a PIL image,
-    sized for the request's label type. Ingredients and FSSAI logo stickers
-    size themselves from the label; product labels have a layout per size.
+    Render a single label (product, ingredients, FSSAI logo, or a product's
+    ingredients & nutrition sticker on its own) to a PIL image, sized for
+    the request's label type. The stickers size themselves from the label;
+    product labels have a layout per size.
     """
     with _render_lock:
         roll = _apply_geometry(req.roll_type)
+        if req.label_type == "info":
+            return build_info_label_image(req)
         if req.label_type == "ingredients":
             return build_ingredients_label_image(req)
         if req.label_type == "fssai":
