@@ -474,7 +474,9 @@ header {
   width: 22px; height: 22px; flex-shrink: 0; margin: 0;
   accent-color: var(--saffron); cursor: pointer;
 }
-#tab-history.has-bar { padding-bottom: 4.5rem; }
+#tab-history.has-bar, #tab-settings.has-bar { padding-bottom: 4.5rem; }
+/* A toast sits where the bar is: lift it clear while the open tab shows one */
+body:has(.tab-page.active .reprint-bar.show) .toast { bottom: 8.5rem; }
 #dateNotice:empty { padding: 0; border: 0; margin: 0; }
 #printHeading:focus { outline: none; }
 
@@ -809,6 +811,10 @@ input:disabled, textarea:disabled { opacity: 0.6; cursor: not-allowed; }
   border: 1.5px dashed #bbb; image-rendering: pixelated;
 }
 .modal-msg { font-size: 0.8rem; color: var(--muted); margin-top: 0.6rem; line-height: 1.4; white-space: pre-line; }
+
+/* ── Unsaved settings dialog ────────────────── */
+.unsaved-text { font-size: 0.88rem; line-height: 1.45; margin-bottom: 0.5rem; }
+.unsaved-list { margin: 0 0 1rem 1.2rem; font-size: 0.85rem; line-height: 1.5; font-weight: 600; }
 
 /* ── Small inline rows ──────────────────────── */
 .inline-row { display: flex; gap: 8px; align-items: stretch; }
@@ -1581,6 +1587,17 @@ kbd {
           <span id="pwBtnContent">🔑 UPDATE PASSWORD</span>
         </button>
       </div>
+
+      <!-- Shown while Print Settings has edits that only apply once saved -->
+      <div class="reprint-bar" id="settingsBar" role="region" aria-label="Unsaved settings">
+        <div class="reprint-bar-inner">
+          <div class="reprint-bar-count" id="settingsBarMsg" aria-live="polite"></div>
+          <div class="reprint-bar-actions">
+            <button type="button" class="reprint-bar-clear" onclick="discardSettings()">Discard</button>
+            <button type="button" class="reprint-bar-go" id="settingsBarSave" onclick="saveGeometry()">💾 SAVE</button>
+          </div>
+        </div>
+      </div>
     </div>
 
   </div><!-- end page -->
@@ -1619,6 +1636,22 @@ kbd {
       </div>
       <img id="previewImg" alt="Preview of the label as it will print" hidden/>
       <div class="modal-msg" id="previewMsg" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <!-- Leaving Settings with unsaved edits -->
+  <div class="modal" id="unsavedModal" role="alertdialog" aria-modal="true"
+    aria-labelledby="unsavedTitle" aria-describedby="unsavedText"
+    onclick="if (event.target === this) resolveUnsaved('stay')" hidden>
+    <div class="modal-box">
+      <div class="modal-head"><span id="unsavedTitle">UNSAVED SETTINGS</span></div>
+      <div class="unsaved-text" id="unsavedText">
+        These changes aren't saved yet. Labels keep printing with the saved settings until you save them.
+      </div>
+      <ul class="unsaved-list" id="unsavedList"></ul>
+      <button class="btn-primary" id="unsavedSave" onclick="resolveUnsaved('save')">💾 SAVE AND CONTINUE</button>
+      <button class="btn-secondary" onclick="resolveUnsaved('discard')">DISCARD CHANGES</button>
+      <button class="btn-secondary" onclick="resolveUnsaved('stay')">KEEP EDITING</button>
     </div>
   </div>
 
@@ -1763,7 +1796,10 @@ window.onload = () => {
 };
 
 function doLogout() {
-  if (!confirm('Log out?')) return;
+  const n = unsavedSettings().length;
+  if (!confirm(n ? `Log out? ${n === 1 ? 'Your unsaved settings change' : `Your ${n} unsaved settings changes`} will be lost.`
+                 : 'Log out?')) return;
+  if (n) applySettingsToForm(savedSettings);   // dropped, so the page won't ask again on close
   clearTokens();
   showLogin();
   showToast('Logged out');
@@ -1804,6 +1840,10 @@ const isTabActive = name => document.getElementById(`tab-${name}`)?.classList.co
 
 function onGlobalKey(e) {
   if (document.getElementById('mainApp').style.display !== 'block') return;
+  if (!document.getElementById('unsavedModal').hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); resolveUnsaved('stay'); }
+    return;
+  }
   const modalOpen = !document.getElementById('previewModal').hidden;
   if (e.key === 'Escape' && modalOpen) { closePreview(); return; }
   if (modalOpen) return;
@@ -1826,12 +1866,15 @@ function onGlobalKey(e) {
     if (digit) { e.preventDefault(); switchTab(TAB_ORDER[digit[1] - 1]); return; }
     if (e.code === 'KeyN') {
       e.preventDefault();
-      if (!isTabActive('print')) switchTab('print');
-      if (document.getElementById('stickerType').value !== 'product') {
-        document.getElementById('stickerType').value = 'product';
-        onStickerTypeChange();
-      }
-      focusNewItem();
+      const newItem = () => {
+        if (document.getElementById('stickerType').value !== 'product') {
+          document.getElementById('stickerType').value = 'product';
+          onStickerTypeChange();
+        }
+        focusNewItem();
+      };
+      // Off the Print tab, only once it is showing: leaving Settings may ask first
+      if (isTabActive('print')) newItem(); else switchTab('print', newItem);
     }
   }
 }
@@ -2116,26 +2159,127 @@ function applySettingsToForm(s) {
   updateDoubleWidthPreview();
   set('setDocKeepalive', s.doc_keepalive_minutes);
   setDocPrinterChoice(s.doc_printer || '');
+  updateSettingsBar();
 }
+
+// Every edit on the Settings tab re-checks what is unsaved
+['input', 'change'].forEach(type =>
+  document.getElementById('tab-settings').addEventListener(type, updateSettingsBar));
+
+// Closing or reloading the page would drop them too
+window.addEventListener('beforeunload', e => {
+  if (document.getElementById('mainApp').style.display !== 'block' || !settingsDirty()) return;
+  e.preventDefault();
+  e.returnValue = '';   // older browsers need this to ask
+});
 
 function updateShelfDefaultNote() {
   const el = document.getElementById('shelfDefaultNote');
   if (el) el.textContent = `Shelf life sets Use By = Packed + that many months or days. Leave it blank to use the default of ${shelfLabel(defaultShelf)}, set in Settings.`;
 }
 
-function settingsDirty() {
-  if (!savedSettings) return false;
-  const geoChanged = Object.entries(GEOMETRY_FIELDS).some(([id, key]) =>
-    parseFloat(document.getElementById(id).value) !== parseFloat(savedSettings[key]));
-  const textChanged = Object.entries({ ...LABEL_TEXT_FIELDS, ...BRAND_FIELDS }).some(([id, key]) =>
-    document.getElementById(id).value.trim() !== String(savedSettings[key] ?? ''));
-  const savedShelf  = shelfOf(savedSettings, 'default_');
-  const dateChanged = !savedShelf
-    || parseInt(document.getElementById('setDefaultShelf').value, 10) !== savedShelf.n
-    || document.getElementById('setDefaultShelfUnit').value !== savedShelf.unit;
-  const printChanged = Object.entries(PRINT_FIELDS).some(([id, key]) =>
-    Number(document.getElementById(id).value) !== Number(savedSettings[key]));
-  return geoChanged || textChanged || dateChanged || printChanged;
+// ── Unsaved settings ──────────────────────────
+// Print Settings only take effect on Save (the default label type, the
+// Document Printer and This Device save themselves). Edits used to vanish without a word: on leaving
+// the tab, since coming back reloads the form, or on closing the page. Now
+// a bar shows while there are any, and leaving asks first.
+
+// Ids of the Print Settings fields that differ from what the server saved.
+// The shelf life's number and unit count as one, under the number's id.
+function unsavedSettings() {
+  if (!savedSettings) return [];
+  const val = id => document.getElementById(id)?.value ?? '';
+  const changed = Object.entries(GEOMETRY_FIELDS)
+    .filter(([id, key]) => parseFloat(val(id)) !== parseFloat(savedSettings[key]))
+    .map(([id]) => id);
+  const shelf = shelfOf(savedSettings, 'default_') || defaultShelf;
+  if (parseInt(val('setDefaultShelf'), 10) !== shelf.n || val('setDefaultShelfUnit') !== shelf.unit) {
+    changed.push('setDefaultShelf');
+  }
+  Object.entries(PRINT_FIELDS).forEach(([id, key]) => {
+    if (Number(val(id)) !== Number(savedSettings[key])) changed.push(id);
+  });
+  Object.entries({ ...LABEL_TEXT_FIELDS, ...BRAND_FIELDS }).forEach(([id, key]) => {
+    if (val(id).trim() !== String(savedSettings[key] ?? '')) changed.push(id);
+  });
+  return changed;
+}
+const settingsDirty = () => unsavedSettings().length > 0;
+
+// "Large Label (CRYSTAL CLEAR): Width (mm)" — its card's heading and its own label
+function settingName(id) {
+  const label = document.querySelector(`label[for="${id}"]`)?.textContent.trim() || id;
+  const card  = document.getElementById(id)?.closest('.card')?.firstElementChild?.textContent.trim();
+  return card && card !== label ? `${card}: ${label}` : label;
+}
+
+function updateSettingsBar() {
+  const changed = unsavedSettings();
+  const bar = document.getElementById('settingsBar');
+  if (!bar) return;
+  bar.classList.toggle('show', changed.length > 0);
+  document.getElementById('tab-settings').classList.toggle('has-bar', changed.length > 0);
+  const label = id => document.querySelector(`label[for="${id}"]`)?.textContent.trim() || 'Setting';
+  document.getElementById('settingsBarMsg').textContent = changed.length === 1
+    ? `${label(changed[0])} — not saved yet`
+    : `${changed.length} changes not saved yet`;
+}
+
+// Settings form values by id, to put back with Undo
+const SETTINGS_FORM_IDS = () => [...Object.keys(GEOMETRY_FIELDS), 'setDefaultShelf', 'setDefaultShelfUnit',
+                                 ...Object.keys(PRINT_FIELDS),
+                                 ...Object.keys(LABEL_TEXT_FIELDS), ...Object.keys(BRAND_FIELDS)];
+
+function discardSettings() {
+  const before = Object.fromEntries(SETTINGS_FORM_IDS().map(id => [id, document.getElementById(id)?.value]));
+  document.querySelectorAll('#tab-settings input.error').forEach(el => el.classList.remove('error'));
+  applySettingsToForm(savedSettings);
+  showToast('Changes discarded', { label: 'Undo', fn: () => {
+    if (!isTabActive('settings')) return;   // the form was left: nothing to put back into
+    Object.entries(before).forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.value = v; });
+    syncShelfMax('setDefaultShelf', document.getElementById('setDefaultShelfUnit'));
+    updateDoubleWidthPreview();
+    updateSettingsBar();
+  }});
+}
+
+// Asks Save / Discard / Keep editing, then runs `then` unless kept editing
+let unsavedThen = null;
+function askUnsavedSettings(then) {
+  const names = unsavedSettings().map(settingName);
+  document.getElementById('unsavedList').innerHTML =
+    names.slice(0, 5).map(n => `<li>${escHtml(n)}</li>`).join('')
+    + (names.length > 5 ? `<li>and ${names.length - 5} more</li>` : '');
+  unsavedThen = then;
+  document.getElementById('unsavedModal').hidden = false;
+  document.getElementById('unsavedSave').focus();
+}
+
+async function resolveUnsaved(choice) {
+  const modal = document.getElementById('unsavedModal');
+  const saveBtn = document.getElementById('unsavedSave');
+  if (modal.hidden || saveBtn.disabled) return;
+  const then = unsavedThen;
+  if (choice === 'save') {
+    saveBtn.disabled = true;
+    const ok = await saveGeometry();
+    saveBtn.disabled = false;
+    if (!ok) choice = 'stay';            // its toast says what is wrong
+  } else if (choice === 'discard') {
+    applySettingsToForm(savedSettings);
+    document.querySelectorAll('#tab-settings input.error').forEach(el => el.classList.remove('error'));
+  }
+  modal.hidden = true;
+  unsavedThen = null;
+  if (choice === 'stay') {
+    // Back to the field that needs attention: one that failed to save, else the first change
+    const el = document.querySelector('#tab-settings input.error')
+            || document.getElementById(unsavedSettings()[0]);
+    el?.scrollIntoView({ block: 'center' });
+    el?.focus({ preventScroll: true });
+    return;
+  }
+  then?.();
 }
 
 // The default label type saves on its own, the moment it is picked: it sits
@@ -2176,6 +2320,8 @@ function updateDoubleWidthPreview() {
 async function saveGeometry() {
   const btn     = document.getElementById('saveSettingsBtn');
   const content = document.getElementById('saveSettingsContent');
+  const barBtn  = document.getElementById('settingsBarSave');
+  if (btn.disabled) return false;   // a save is already on its way
   const payload = {};
   Object.entries(GEOMETRY_FIELDS).forEach(([id, key]) => { payload[key] = parseFloat(document.getElementById(id).value); });
   if (Object.values(payload).some(v => isNaN(v))) { showToast('Fill all geometry fields with numbers'); return false; }
@@ -2208,7 +2354,7 @@ async function saveGeometry() {
     if (!payload.brand_name)      { showToast('Brand name cannot be empty'); return false; }
   }
 
-  btn.disabled = true; content.innerHTML = '<div class="spinner"></div>';
+  btn.disabled = barBtn.disabled = true; content.innerHTML = '<div class="spinner"></div>';
   try {
     const res  = await apiFetch(`${API}/settings`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2218,7 +2364,7 @@ async function saveGeometry() {
     if (res && res.ok) { applySettingsToForm(data); updateSummary(); showToast('✅ Settings saved'); return true; }
     showToast((data && data.error) || 'Could not save settings');
   } catch { showToast('Could not save settings'); }
-  finally { btn.disabled = false; content.innerHTML = '💾 SAVE SETTINGS'; }
+  finally { btn.disabled = barBtn.disabled = false; content.innerHTML = '💾 SAVE SETTINGS'; }
   return false;
 }
 
@@ -2646,8 +2792,16 @@ function onBestBeforeChange() {
 // ── Tabs ─────────────────────────────────────
 const TAB_ORDER = ['print', 'queue', 'products', 'history', 'docs', 'settings'];
 
-function switchTab(name) {
+// `then` runs once the tab is showing: straight away, or after the
+// unsaved-settings question is answered (not at all if kept editing).
+function switchTab(name, then) {
   if (!TAB_ORDER.includes(name)) return;
+  // Every way off the Settings tab comes through here: the nav, Alt+1…5,
+  // Alt+N, a tapped "print failed" notification
+  if (isTabActive('settings') && name !== 'settings' && settingsDirty()) {
+    askUnsavedSettings(() => switchTab(name, then));
+    return;
+  }
   document.querySelectorAll('.tab-page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-tab').forEach(t => { t.classList.remove('active'); t.removeAttribute('aria-current'); });
   const page = document.getElementById(`tab-${name}`);
@@ -2664,7 +2818,9 @@ function switchTab(name) {
   if (name === 'queue') { renderQueue(); pollQueue(); }
   // The printer list is fetched once; Settings fetches it again when opened
   if (name === 'docs') { renderDocs(); (docPrinters ? Promise.resolve() : loadDocPrinters()).then(pollDocs); }
-  if (name === 'settings') loadSettings().then(loadDocPrinters);
+  // Tapping Settings again while on it must not reload the form over its edits
+  if (name === 'settings') (settingsDirty() ? Promise.resolve() : loadSettings()).then(loadDocPrinters);
+  then?.();
 }
 
 // ── Status ───────────────────────────────────
